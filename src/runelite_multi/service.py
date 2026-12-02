@@ -21,10 +21,11 @@ class Service:
     def load(self):
         self.store.load()
         # A missing wallet entry must not be hidden by a previous successful read.
-        if any(not a.session_id for a in self.store.accounts.values()):
-            self.store.receipts.clear()
-            self.scanner.accepted.clear()
-        self.scanner.accepted.update(self.store.receipts)
+        missing = {a.character_id for a in self.store.accounts.values() if not a.session_id}
+        self.store.receipts = {source: receipt for source, receipt in self.store.receipts.items()
+                               if receipt['characterId'] not in missing}
+        self.scanner.accepted = {source: receipt['fingerprint']
+                                 for source, receipt in self.store.receipts.items()}
         self.configure_paths()
         return 'Ready. Press Play in Jagex Launcher or Bolt to capture characters.'
 
@@ -56,7 +57,7 @@ class Service:
         return 'Removed. These characters will not be captured again until you restart RuneLite Multi.'
 
     def check(self):
-        self.store.check_sessions()
+        self.store.check_sessions(excluded=self.scanner.suppressed)
         return 'Session check finished. See the Session column for results.'
 
     def tick(self, clock=None):
@@ -64,7 +65,7 @@ class Service:
         messages = []
         if self.store.settings['captureEnabled']:
             for event in self.scanner.scan():
-                receipt = (event.source, event.fingerprint) if event.source.startswith('file:') else None
+                receipt = (event.source, event.fingerprint)
                 try:
                     changed = self.store.capture(event.props, event.source, receipt)
                 except AppError as error:

@@ -25,8 +25,12 @@ class AppError(RuntimeError):
     """A message safe to display without exposing service responses or credentials."""
 
 
+class InvalidSecret(AppError):
+    """One corrupt wallet item; other characters remain usable."""
+
+
 def now():
-    return datetime.now().astimezone().isoformat(timespec='seconds')
+    return datetime.now().astimezone().isoformat(timespec='microseconds')
 
 
 def data_directory():
@@ -98,7 +102,7 @@ class SecretStore:
                 raise ValueError
             return tokens
         except (ValueError, TypeError):
-            raise AppError('A saved wallet entry is invalid. Remove the character and capture it again.') from None
+            raise InvalidSecret('A saved wallet entry is invalid. Remove the character and capture it again.') from None
 
     def put(self, cid, tokens):
         self._run('store', cid, json.dumps(tokens))
@@ -187,8 +191,13 @@ class Store:
                     raise ValueError
                 settings = validate_settings(data.get('settings', {}))
                 receipts = data.get('captureReceipts', {})
-                if not isinstance(receipts, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in receipts.items()):
+                if not isinstance(receipts, dict):
                     raise ValueError
+                for source, receipt in receipts.items():
+                    if (not isinstance(source, str) or not isinstance(receipt, dict)
+                            or set(receipt) != {'fingerprint', 'characterId'}
+                            or any(not isinstance(v, str) for v in receipt.values())):
+                        raise ValueError
                 rows = data['accounts']
                 if not isinstance(rows, list):
                     raise ValueError
@@ -204,7 +213,11 @@ class Store:
         except (OSError, ValueError, KeyError, TypeError):
             raise AppError('Cannot read saved data. Back up accounts.json and repair it before restarting; it has not been overwritten.') from None
         for account in accounts.values():
-            secret = self.wallet.get(account.character_id)
+            try:
+                secret = self.wallet.get(account.character_id)
+            except InvalidSecret:
+                account.status = 'Invalid wallet entry - remove or recapture'
+                continue
             if secret:
                 account.session_id = secret.get('sessionId', '')
                 account.access_token = secret.get('accessToken', '')
@@ -252,7 +265,7 @@ class Store:
         self.accounts[cid] = account
         previous_receipts = self.receipts.copy()
         if receipt:
-            self.receipts[receipt[0]] = receipt[1]
+            self.receipts[receipt[0]] = {'fingerprint': receipt[1], 'characterId': cid}
         try:
             self.save()
         except Exception:
@@ -268,9 +281,10 @@ class Store:
         account = self.accounts[cid]
         self.wallet.delete(cid)
         del self.accounts[cid]
-        previous_receipts = self.receipts
-        # Removal suppresses this run through the scanner; later runs may enroll again.
-        self.receipts = {}
+        previous_receipts = self.receipts.copy()
+        # Forget this source only: other live clients must not replay old sessions.
+        self.receipts = {source: receipt for source, receipt in self.receipts.items()
+                         if receipt['characterId'] != cid}
         try:
             self.save()
         except Exception:
@@ -278,14 +292,21 @@ class Store:
             self.accounts[cid] = replace(account, session_id='', access_token='', refresh_token='', status='No saved session')
             raise
 
-    def check_sessions(self, fetch=fetch_characters):
+    def check_sessions(self, fetch=fetch_characters, excluded=()):
         groups = {}
         for account in list(self.accounts.values()):
             if account.session_id:
                 groups.setdefault(account.session_id, []).append(account)
             else:
                 account.status = 'No saved session'
-        for session, members in groups.items():
+        resolved = set(excluded)
+        # Prefer the most recently captured working session. An account response
+        # is authoritative about which characters that session can play.
+        ordered = sorted(groups.items(), key=lambda item: max(a.captured_at for a in item[1]), reverse=True)
+        for session, members in ordered:
+            members = [a for a in members if a.character_id not in resolved]
+            if not members:
+                continue
             try:
                 characters = fetch(session)
                 if not isinstance(characters, list) or any(not isinstance(c, dict) for c in characters):
@@ -312,10 +333,10 @@ class Store:
                 account.status = 'OK' if account.character_id in returned else 'Character not in this session'
             for character in characters:
                 cid = character['accountId']
-                existing = self.accounts.get(cid)
-                if existing and existing.session_id != session:
+                if cid in resolved:
                     continue
-                if not existing:
+                existing = self.accounts.get(cid)
+                if not existing or existing.session_id != session:
                     first = members[0]
                     self.capture({'JX_CHARACTER_ID': cid, 'JX_SESSION_ID': session,
                                   'JX_DISPLAY_NAME': character.get('displayName', ''),
@@ -324,6 +345,7 @@ class Store:
                     self.accounts[cid].status = 'OK'
                 elif character.get('displayName'):
                     existing.display_name = character['displayName']
+                resolved.add(cid)
         self.save()
 
     def snapshot(self):

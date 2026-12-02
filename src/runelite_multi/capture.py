@@ -1,9 +1,11 @@
 """Read RuneLite handoffs from native Jagex Launcher, Bolt and custom homes."""
 from dataclasses import dataclass, field
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import stat
 
 JX_KEYS = ('JX_CHARACTER_ID', 'JX_SESSION_ID', 'JX_DISPLAY_NAME',
            'JX_ACCESS_TOKEN', 'JX_REFRESH_TOKEN')
@@ -89,7 +91,8 @@ class CaptureScanner:
             return None
         if props['JX_CHARACTER_ID'] in self.suppressed:
             return None
-        fingerprint = hashlib.sha256(identity.encode() + raw).hexdigest()
+        payload = json.dumps({k: props.get(k, '') for k in JX_KEYS}, sort_keys=True).encode() if identity else raw
+        fingerprint = hashlib.sha256(identity.encode() + payload).hexdigest()
         if self.accepted.get(source) == fingerprint:
             return None
         return Capture(source, fingerprint, {k: props.get(k, '') for k in JX_KEYS})
@@ -98,6 +101,10 @@ class CaptureScanner:
         self.warnings = []
         events, paths, processes = [], set(self.paths), []
         live_sources = set()
+        try:
+            boot_id = (self.proc / 'sys/kernel/random/boot_id').read_text().strip()
+        except OSError:
+            boot_id = 'unknown-boot'
         try:
             entries = list(self.proc.iterdir())
         except OSError:
@@ -117,15 +124,16 @@ class CaptureScanner:
                         home = Path(arg.split('=', 1)[1])
                         if home.is_absolute():
                             paths.add(home / '.runelite/credentials.properties')
-                stat = (entry / 'stat').read_text()
-                identity = stat.rsplit(')', 1)[1].split()[19]
+                process_stat = (entry / 'stat').read_text()
+                started = process_stat.rsplit(')', 1)[1].split()[19]
+                identity = boot_id + ':' + started
                 raw = (entry / 'environ').read_bytes()[:MAX_CREDENTIAL_BYTES]
                 env = dict(item.split('=', 1) for item in raw.decode(errors='replace').split('\0') if '=' in item)
                 source = 'process:' + entry.name
                 live_sources.add(source)
                 event = self._event(source, raw, env, identity)
                 if event:
-                    processes.append(event)
+                    processes.append((int(started), event))
             except PermissionError:
                 self.warnings.append('A RuneLite process is unreadable. Check /proc permissions or configure a credential file.')
             except (OSError, IndexError, ValueError):
@@ -133,7 +141,11 @@ class CaptureScanner:
         # Read files first: a fresh launcher handoff takes precedence over old file credentials.
         for path in sorted(paths):
             try:
-                with path.open('rb') as stream:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        self.warnings.append('A credential path is not a regular file. Check Settings.')
+                        continue
                     raw = stream.read(MAX_CREDENTIAL_BYTES + 1)
                 if len(raw) > MAX_CREDENTIAL_BYTES:
                     self.warnings.append('A credential file is too large to read. Check Settings.')
@@ -147,4 +159,4 @@ class CaptureScanner:
                 self.warnings.append('A credential file could not be read. Check file access in Settings.')
         self.accepted = {k: v for k, v in self.accepted.items()
                          if not k.startswith('process:') or k in live_sources}
-        return events + processes
+        return events + [event for _, event in sorted(processes, key=lambda item: item[0])]

@@ -70,7 +70,7 @@ The official native launcher normally uses RuneLite's standard home rather than 
 
 Session tokens stay in your desktop Secret Service wallet under the application attribute `runelite-multi-community`. They are passed to RuneLite through its environment, never command-line arguments. Like other applications running as your user, this tool cannot protect sessions from malicious software with access to your user account.
 
-The app writes metadata and settings to `$XDG_DATA_HOME/runelite-multi-community/accounts.json`. That file contains character names and IDs, timestamps, source paths, file fingerprints and settings, but no session tokens. The directory is private to your user. Do not attach this file to a public bug report without removing personal details.
+The app writes metadata and settings to `$XDG_DATA_HOME/runelite-multi-community/accounts.json`. That file contains character names and IDs, timestamps, source paths, capture fingerprints and settings, but no session tokens. The directory is private to your user. Do not attach this file to a public bug report without removing personal details.
 
 No telemetry is sent. **Check sessions** contacts Jagex's account service using the saved session. Child stdout/stderr is discarded to avoid collecting credential-bearing output; RuneLite can still write its own normal logs.
 
@@ -111,4 +111,4 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -v
 
 Tests use synthetic sessions, temporary directories and a fake wallet. They do not access real accounts. Source and wheel artifacts are written to `dist/`. The GitHub workflow runs tests and builds artifacts when this repository is pushed; it does not publish them.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance. Project code and the original project icon are available under the [MIT license](LICENSE). PySide6/Qt and other dependencies retain their own licenses.
+See [release verification](docs/verification.md) for tested behavior and remaining manual checks, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance. Project code and the original project icon are available under the [MIT license](LICENSE). PySide6/Qt and other dependencies retain their own licenses.
